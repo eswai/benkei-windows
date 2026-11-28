@@ -27,7 +27,7 @@ jobs:
         run: dotnet test Benkei.Tests/Benkei.Tests.csproj --configuration Release
 
       - name: Build
-        run: msbuild Benkei/Benkei.csproj /p:Configuration=Release /p:Platform=x64 /t:Rebuild
+        run: msbuild Benkei/Benkei.csproj /restore /p:Configuration=Release /p:Platform=x64 /t:Rebuild
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
