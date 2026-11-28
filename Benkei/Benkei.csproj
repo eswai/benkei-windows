@@ -92,11 +92,13 @@
     <Compile Include="ImeUtility.cs" />
     <Compile Include="KeyboardInterceptor.cs" />
     <Compile Include="KeyActionExecutor.cs" />
+    <Compile Include="LaunchAtLoginManager.cs" />
     <Compile Include="Logger.cs" />
     <Compile Include="NaginataAction.cs" />
     <Compile Include="NaginataConfigLoader.cs" />
     <Compile Include="NaginataEngine.cs" />
     <Compile Include="Program.cs" />
+    <Compile Include="TrayIconFactory.cs" />
     <Compile Include="VirtualKeyMapper.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <EmbeddedResource Include="Properties\Resources.resx">

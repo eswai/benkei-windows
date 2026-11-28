@@ -13,6 +13,10 @@ namespace Benkei
         private ContextMenuStrip _trayMenu;
         private bool _isExiting;
         private ToolStripMenuItem _toggleConversionMenuItem;
+        private ToolStripMenuItem _launchAtLoginMenuItem;
+        private LaunchAtLoginManager _launchAtLogin;
+        private Icon _activeTrayIcon;
+        private Icon _inactiveTrayIcon;
         private bool _conversionEnabled = true;
         private string _configPath;
         private const int MaxLogLines = 200;
@@ -21,6 +25,7 @@ namespace Benkei
         {
             InitializeComponent();
             Logger.SetSink(Log);
+            _launchAtLogin = LaunchAtLoginManager.CreateDefault(() => Application.ExecutablePath);
             InitializeTrayComponents();
             Load += OnLoaded;
             FormClosing += OnClosing;
@@ -48,11 +53,13 @@ namespace Benkei
                 _interceptor.Start();
                 _interceptor.SetConversionEnabled(_conversionEnabled);
                 Log("キーボードフック開始");
+                _launchAtLogin.ApplyDefaultIfNeeded();
                 if (_toggleConversionMenuItem != null)
                 {
                     _toggleConversionMenuItem.Enabled = true;
                 }
                 UpdateConversionUiState();
+                UpdateLaunchAtLoginUiState();
                 HideToTray();
             }
             catch (Exception ex)
@@ -82,6 +89,8 @@ namespace Benkei
                 _notifyIcon.Dispose();
             }
             _trayMenu?.Dispose();
+            _inactiveTrayIcon?.Dispose();
+            _activeTrayIcon?.Dispose();
         }
 
         private static string ResolveConfigPath()
@@ -110,7 +119,11 @@ namespace Benkei
 
         private void InitializeTrayComponents()
         {
+            _activeTrayIcon = Properties.Resources.NaginataTrayIcon;
+            _inactiveTrayIcon = TrayIconFactory.CreateInactiveIcon(_activeTrayIcon);
+
             _trayMenu = new ContextMenuStrip();
+            _trayMenu.Opening += OnTrayMenuOpening;
             var showMenuItem = new ToolStripMenuItem("状態を表示", null, OnTrayShowClick);
             _toggleConversionMenuItem = new ToolStripMenuItem("薙刀式かな入力", null, OnToggleConversionClick)
             {
@@ -118,15 +131,21 @@ namespace Benkei
                 Checked = true,
                 Enabled = false
             };
+            _launchAtLoginMenuItem = new ToolStripMenuItem("ログイン時に起動", null, OnToggleLaunchAtLoginClick)
+            {
+                CheckOnClick = false,
+                Checked = _launchAtLogin.IsEnabled
+            };
             var exitMenuItem = new ToolStripMenuItem("終了", null, OnTrayExitClick);
             _trayMenu.Items.Add(showMenuItem);
             _trayMenu.Items.Add(_toggleConversionMenuItem);
+            _trayMenu.Items.Add(_launchAtLoginMenuItem);
             _trayMenu.Items.Add(new ToolStripSeparator());
             _trayMenu.Items.Add(exitMenuItem);
 
             _notifyIcon = new NotifyIcon
             {
-                Icon = Properties.Resources.NaginataTrayIcon,
+                Icon = _activeTrayIcon,
                 Text = "Benkei",
                 Visible = false,
                 ContextMenuStrip = _trayMenu
@@ -134,9 +153,21 @@ namespace Benkei
             _notifyIcon.DoubleClick += OnTrayShowClick;
         }
 
+        private void OnTrayMenuOpening(object sender, System.ComponentModel.CancelEventArgs e)
+        {
+            UpdateConversionUiState();
+            UpdateLaunchAtLoginUiState();
+        }
+
         private void OnToggleConversionClick(object sender, EventArgs e)
         {
             ToggleConversion();
+        }
+
+        private void OnToggleLaunchAtLoginClick(object sender, EventArgs e)
+        {
+            _launchAtLogin.SetEnabled(!_launchAtLogin.IsEnabled);
+            UpdateLaunchAtLoginUiState();
         }
 
         private void OnTrayShowClick(object sender, EventArgs e)
@@ -232,7 +263,16 @@ namespace Benkei
 
             if (_notifyIcon != null)
             {
+                _notifyIcon.Icon = _conversionEnabled ? _activeTrayIcon : _inactiveTrayIcon;
                 _notifyIcon.Text = _conversionEnabled ? "Benkei (変換ON)" : "Benkei (変換OFF)";
+            }
+        }
+
+        private void UpdateLaunchAtLoginUiState()
+        {
+            if (_launchAtLoginMenuItem != null && _launchAtLogin != null)
+            {
+                _launchAtLoginMenuItem.Checked = _launchAtLogin.IsEnabled;
             }
         }
 
