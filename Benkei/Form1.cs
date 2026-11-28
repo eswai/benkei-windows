@@ -112,7 +112,7 @@ namespace Benkei
         {
             _trayMenu = new ContextMenuStrip();
             var showMenuItem = new ToolStripMenuItem("状態を表示", null, OnTrayShowClick);
-            _toggleConversionMenuItem = new ToolStripMenuItem("入力変換を停止", null, OnToggleConversionClick)
+            _toggleConversionMenuItem = new ToolStripMenuItem("薙刀式かな入力", null, OnToggleConversionClick)
             {
                 CheckOnClick = false,
                 Checked = true,
@@ -245,9 +245,25 @@ namespace Benkei
 
         private void AppendLog(string message)
         {
+            if (IsDisposed || Disposing)
+            {
+                return;
+            }
+
             if (InvokeRequired)
             {
-                BeginInvoke(new Action<string>(AppendLog), message);
+                try
+                {
+                    BeginInvoke(new Action<string>(AppendLog), message);
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+                return;
+            }
+
+            if (IsDisposed || logTextBox.IsDisposed)
+            {
                 return;
             }
 

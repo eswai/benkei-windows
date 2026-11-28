@@ -35,6 +35,8 @@ namespace Benkei
 
         public bool IsNaginataKey(int keyCode) => VirtualKeyMapper.IsNaginataKey(keyCode);
         public bool IsConversionKey(int keyCode) => VirtualKeyMapper.IsConversionKey(keyCode);
+        internal bool HasPendingInput => _pendingInput.Any(group => group.Count > 0);
+        internal int PressedKeyCount => _pressedKeys.Count;
 
         public void Reset()
         {
@@ -44,21 +46,32 @@ namespace Benkei
 
         public List<NaginataAction> HandleKeyDown(int keyCode)
         {
-            Logger.Log($"[Engine] KeyDown: {keyCode}, PressedKeys: [{string.Join(", ", _pressedKeys)}]");
+            Logger.LogVerbose($"[Engine] KeyDown: {keyCode}, PressedKeys: [{string.Join(", ", _pressedKeys)}]");
             _pressedKeys.Add(keyCode);
 
             if (keyCode == VirtualKeyMapper.Space || keyCode == VirtualKeyMapper.Return)
             {
-                _pendingInput.Add(new List<int> { keyCode });
+                if (_pendingInput.Count > 0 && _pendingInput[_pendingInput.Count - 1].Count == 0)
+                {
+                    _pendingInput[_pendingInput.Count - 1] = new List<int> { keyCode };
+                }
+                else
+                {
+                    _pendingInput.Add(new List<int> { keyCode });
+                }
             }
             else if (_pendingInput.Count > 0)
             {
                 var last = _pendingInput[_pendingInput.Count - 1];
-                if (last.Count > 0 && last[last.Count - 1] != keyCode)
+                if (last.Count == 0)
+                {
+                    _pendingInput[_pendingInput.Count - 1] = new List<int> { keyCode };
+                }
+                else if (last[last.Count - 1] != keyCode)
                 {
                     var candidate = last.Concat(new[] { keyCode }).ToList();
                     var candidateCount = NumberOfCandidates(candidate);
-                    Logger.Log($"[Engine] Candidate: [{string.Join(", ", candidate)}], Count: {candidateCount}");
+                    Logger.LogVerbose($"[Engine] Candidate: [{string.Join(", ", candidate)}], Count: {candidateCount}");
                     if (candidateCount > 0)
                     {
                         _pendingInput[_pendingInput.Count - 1] = candidate;
@@ -79,32 +92,27 @@ namespace Benkei
             }
 
             ApplyShiftChains(keyCode);
-            Logger.Log($"[Engine] PendingInput: {_pendingInput.Count}グループ");
+            Logger.LogVerbose($"[Engine] PendingInput: {_pendingInput.Count}グループ");
 
-            if (_pendingInput.Count > 1)
+            var result = new List<NaginataAction>();
+            while (_pendingInput.Count > 1
+                || (_pendingInput.Count == 1 && _pendingInput[0].Count > 0 && NumberOfCandidates(_pendingInput[0]) == 1))
             {
-                Logger.Log($"[Engine] Dequeue (複数グループ)");
-                return DequeuePending();
+                result.AddRange(DequeuePending());
             }
 
-            if (_pendingInput.Count == 1 && NumberOfCandidates(_pendingInput[0]) == 1)
-            {
-                Logger.Log($"[Engine] Dequeue (確定)");
-                return DequeuePending();
-            }
-
-            return new List<NaginataAction>();
+            return result;
         }
 
         public List<NaginataAction> HandleKeyUp(int keyCode)
         {
-            Logger.Log($"[Engine] KeyUp: {keyCode}, PressedKeys: [{string.Join(", ", _pressedKeys)}]");
+            Logger.LogVerbose($"[Engine] KeyUp: {keyCode}, PressedKeys: [{string.Join(", ", _pressedKeys)}]");
             _pressedKeys.Remove(keyCode);
             var result = new List<NaginataAction>();
 
             if (_pressedKeys.Count == 0)
             {
-                Logger.Log($"[Engine] 全キー解放 - Pending処理: {_pendingInput.Count}グループ");
+                Logger.LogVerbose($"[Engine] 全キー解放 - Pending処理: {_pendingInput.Count}グループ");
                 while (_pendingInput.Count > 0)
                 {
                     result.AddRange(NgType(_pendingInput[0]));
@@ -113,9 +121,15 @@ namespace Benkei
             }
             else
             {
-                if (_pendingInput.Count > 0 && NumberOfCandidates(_pendingInput[0]) == 1)
+                // 直前の未確定打鍵と後続の打鍵を切り分ける（空リストが重複しないようにする）
+                if (_pendingInput.Count > 0 && _pendingInput[_pendingInput.Count - 1].Count > 0)
                 {
-                    Logger.Log($"[Engine] 部分解放 - 確定処理");
+                    _pendingInput.Add(new List<int>());
+                }
+
+                if (_pendingInput.Count > 0 && _pendingInput[0].Count > 0 && NumberOfCandidates(_pendingInput[0]) == 1)
+                {
+                    Logger.LogVerbose($"[Engine] 部分解放 - 確定処理");
                     result.AddRange(NgType(_pendingInput[0]));
                     _pendingInput.RemoveAt(0);
                 }
@@ -184,15 +198,15 @@ namespace Benkei
         {
             if (keys == null || keys.Count == 0)
             {
-                Logger.Log($"[Engine] NgType: 空入力");
+                Logger.LogVerbose($"[Engine] NgType: 空入力");
                 return new List<NaginataAction>();
             }
 
-            Logger.Log($"[Engine] NgType: [{string.Join(", ", keys)}]");
+            Logger.LogVerbose($"[Engine] NgType: [{string.Join(", ", keys)}]");
 
             if (keys.Count == 1 && keys[0] == VirtualKeyMapper.Return)
             {
-                Logger.Log($"[Engine] NgType: Returnキー検出");
+                Logger.LogVerbose($"[Engine] NgType: Returnキー検出");
                 return new List<NaginataAction> { new NaginataAction(NaginataActionType.Tap, "Return") };
             }
 
@@ -205,14 +219,14 @@ namespace Benkei
                 if (combined.SetEquals(normalized))
                 {
                     var actions = rule.CloneActions();
-                    Logger.Log($"[Engine] NgType: ルールマッチ - {actions.Count}個のアクション");
+                    Logger.LogVerbose($"[Engine] NgType: ルールマッチ - {actions.Count}個のアクション");
                     return actions;
                 }
             }
 
             if (keys.Count > 1)
             {
-                Logger.Log($"[Engine] NgType: 分割処理開始");
+                Logger.LogVerbose($"[Engine] NgType: 分割処理開始");
                 var lead = keys.Take(keys.Count - 1).ToList();
                 var lastKey = keys[keys.Count - 1];
                 var tail = new List<int> { lastKey };
@@ -221,7 +235,7 @@ namespace Benkei
                 return resolved;
             }
 
-            Logger.Log($"[Engine] NgType: マッチなし");
+            Logger.LogVerbose($"[Engine] NgType: マッチなし");
             return new List<NaginataAction>();
         }
 
@@ -244,18 +258,16 @@ namespace Benkei
 
             var normalizedKeys = NormalizeKeys(keys);
             var key0 = new HashSet<int> { normalizedKeys[0] };
-            var key1 = normalizedKeys.Count > 1
-                ? new HashSet<int> { normalizedKeys[1] }
+            var allKeys = new HashSet<int>(normalizedKeys);
+            var from1 = normalizedKeys.Count > 1
+                ? new HashSet<int>(normalizedKeys.Skip(1))
                 : new HashSet<int>();
-            var key2 = normalizedKeys.Count > 2
-                ? new HashSet<int> { normalizedKeys[2] }
+            var key01 = normalizedKeys.Count > 1
+                ? new HashSet<int> { normalizedKeys[0], normalizedKeys[1] }
+                : new HashSet<int>(key0);
+            var from2 = normalizedKeys.Count > 2
+                ? new HashSet<int>(normalizedKeys.Skip(2))
                 : new HashSet<int>();
-            var key01 = new HashSet<int>(key0);
-            key01.UnionWith(key1);
-            var key12 = new HashSet<int>(key1);
-            key12.UnionWith(key2);
-            var key012 = new HashSet<int>(key01);
-            key012.UnionWith(key2);
             var count = 0;
 
             foreach (var rule in _rules)
@@ -270,21 +282,21 @@ namespace Benkei
                         break;
                     case 2:
                         matches = candidatesOnly
-                            ? rule.Mae.SetEquals(key01)
-                                || (rule.Mae.SetEquals(key0) && rule.Douji.IsSupersetOf(key1))
-                                || (rule.Mae.Count == 0 && rule.Douji.IsSupersetOf(key01))
-                            : rule.Mae.SetEquals(key01)
-                                || (rule.Mae.SetEquals(key0) && rule.Douji.SetEquals(key1))
-                                || (rule.Mae.Count == 0 && rule.Douji.SetEquals(key01));
+                            ? rule.Mae.SetEquals(allKeys)
+                                || (rule.Mae.SetEquals(key0) && rule.Douji.IsSupersetOf(from1))
+                                || (rule.Mae.Count == 0 && rule.Douji.IsSupersetOf(allKeys))
+                            : rule.Mae.SetEquals(allKeys)
+                                || (rule.Mae.SetEquals(key0) && rule.Douji.SetEquals(from1))
+                                || (rule.Mae.Count == 0 && rule.Douji.SetEquals(allKeys));
                         break;
                     default:
                         matches = candidatesOnly
-                            ? (rule.Mae.SetEquals(key01) && rule.Douji.IsSupersetOf(key2))
-                                || (rule.Mae.SetEquals(key0) && rule.Douji.IsSupersetOf(key12))
-                                || (rule.Mae.Count == 0 && rule.Douji.IsSupersetOf(key012))
-                            : (rule.Mae.SetEquals(key01) && rule.Douji.SetEquals(key2))
-                                || (rule.Mae.SetEquals(key0) && rule.Douji.SetEquals(key12))
-                                || (rule.Mae.Count == 0 && rule.Douji.SetEquals(key012));
+                            ? (rule.Mae.SetEquals(key01) && rule.Douji.IsSupersetOf(from2))
+                                || (rule.Mae.SetEquals(key0) && rule.Douji.IsSupersetOf(from1))
+                                || (rule.Mae.Count == 0 && rule.Douji.IsSupersetOf(allKeys))
+                            : (rule.Mae.SetEquals(key01) && rule.Douji.SetEquals(from2))
+                                || (rule.Mae.SetEquals(key0) && rule.Douji.SetEquals(from1))
+                                || (rule.Mae.Count == 0 && rule.Douji.SetEquals(allKeys));
                         break;
                 }
 
@@ -293,7 +305,7 @@ namespace Benkei
                     continue;
                 }
 
-                if (candidatesOnly && normalizedKeys.Count == 2 && RuleHasMoreKeysThan(rule, key01))
+                if (candidatesOnly && normalizedKeys.Count == 2 && RuleHasMoreKeysThan(rule, allKeys))
                 {
                     count = Math.Max(count, 2);
                 }

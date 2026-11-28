@@ -10,34 +10,48 @@ namespace Benkei
         private static int _preferredJapaneseInputActiveChecker;
 
         private const int WmImeControl = 0x0283;
-        private const int ImcSetopenstatus = 0x0006;
         private const int ImcGetopenstatus = 0x0005;
 
-        // 追加: WM_IME_CONTROL で合成文字列の長さを取得（IMM 系 IME 向け）
+        // WM_IME_CONTROL で合成文字列の長さを取得（IMM 系 IME 向け）
         private const int ImcGetcompositionstring = 0x0001;
 
-        private const int IMC_SETCONVERSIONMODE = 0x0002;
         private const int ImmGetconversionmode = 0x0001;
         private const int ImeCmodeNative = 0x0001;
-        private const int ImeCmodeKatakana = 0x0002;
-        private const int ImeCmodeFullshape = 0x0008;
-        private const int ImeCmodeRoman = 0x0010;
-        private const int CModeHiragana = ImeCmodeNative | ImeCmodeFullshape | ImeCmodeRoman;
-        private const int CModeKatakana = ImeCmodeNative | ImeCmodeFullshape | ImeCmodeKatakana;
         private const int GcsCompstr = 0x0008;
 
-        // 追加: 旧 Microsoft IME だと GCS_COMPSTR が 0 のことがあるため併用
+        // 旧 Microsoft IME だと GCS_COMPSTR が 0 のことがあるため併用
         private const int GcsCompreadstr = 0x0001;
+
+        // フックコールバック内でのハング防止用タイムアウト (ms)
+        private const uint ImeSendMessageTimeoutMs = 50;
+        private const uint SmtoAbortIfHung = 0x0002;
+        private const uint SmtoBlock = 0x0001;
 
         public static bool IsJapaneseInputActive()
         {
-            // 最初に true になった方を記憶し、基本は片方だけ呼ぶ。
-            // ただし、優先方式が false の場合のみもう片方を試して切り替える（環境差/一時失敗に強くする）。
+            if (!TryGetTargetWindow(out var targetWindow))
+            {
+                return false;
+            }
+
+            if (!IsJapaneseKeyboardLayout(targetWindow))
+            {
+                return false;
+            }
+
+            // 最初に true になった方を記憶し、基本はそちらを先に試す。
+            // 優先方式が false の場合はもう片方も試して、環境差やアプリ切替に追従する。
             var preferred = System.Threading.Volatile.Read(ref _preferredJapaneseInputActiveChecker);
             if (preferred == 1)
             {
-                if (IsJapaneseInputActiveLegacyMicrosoftIME())
+                if (IsJapaneseInputActiveLegacyMicrosoftIME(targetWindow))
                 {
+                    return true;
+                }
+                if (IsJapaneseInputActiveCurrentMicrosoftIME(targetWindow))
+                {
+                    System.Threading.Volatile.Write(ref _preferredJapaneseInputActiveChecker, 2);
+                    Logger.LogVerbose("[Interceptor] 日本語入力判定: チェッカーを CurrentMicrosoftIME へ切替");
                     return true;
                 }
                 return false;
@@ -45,93 +59,103 @@ namespace Benkei
 
             if (preferred == 2)
             {
-                if (IsJapaneseInputActiveCurrentMicrosoftIME())
+                if (IsJapaneseInputActiveCurrentMicrosoftIME(targetWindow))
                 {
+                    return true;
+                }
+                if (IsJapaneseInputActiveLegacyMicrosoftIME(targetWindow))
+                {
+                    System.Threading.Volatile.Write(ref _preferredJapaneseInputActiveChecker, 1);
+                    Logger.LogVerbose("[Interceptor] 日本語入力判定: チェッカーを LegacyMicrosoftIME へ切替");
                     return true;
                 }
                 return false;
             }
 
             // 未選択: 1 → 2 の順で試して、最初に true になった方を記憶する
-            if (IsJapaneseInputActiveLegacyMicrosoftIME())
+            if (IsJapaneseInputActiveLegacyMicrosoftIME(targetWindow))
             {
                 System.Threading.Volatile.Write(ref _preferredJapaneseInputActiveChecker, 1);
-                Logger.Log("[Interceptor] 日本語入力判定: チェッカーを IsJapaneseInputActiveLegacyMicrosoftIME に固定");
+                Logger.LogVerbose("[Interceptor] 日本語入力判定: チェッカーを LegacyMicrosoftIME に設定");
                 return true;
             }
 
-            if (IsJapaneseInputActiveCurrentMicrosoftIME())
+            if (IsJapaneseInputActiveCurrentMicrosoftIME(targetWindow))
             {
                 System.Threading.Volatile.Write(ref _preferredJapaneseInputActiveChecker, 2);
-                Logger.Log("[Interceptor] 日本語入力判定: チェッカーを IsJapaneseInputActiveCurrentMicrosoftIME に固定");
+                Logger.LogVerbose("[Interceptor] 日本語入力判定: チェッカーを CurrentMicrosoftIME に設定");
                 return true;
             }
 
             return false;
         }
 
-        public static bool IsJapaneseInputActiveCurrentMicrosoftIME()
+        private static bool IsJapaneseKeyboardLayout(IntPtr hwnd)
         {
-            if (!TryGetFocusedWindow(out var foreground))
-            {
-                Logger.Log("[Interceptor] フォアグラウンドウィンドウの取得に失敗");
-                return false;
-            }
-
-            var threadId = GetWindowThreadProcessId(foreground, out _);
+            var threadId = GetWindowThreadProcessId(hwnd, out _);
             var layout = GetKeyboardLayout(threadId);
             var languageId = layout.ToInt64() & 0xFFFF;
             if (languageId != 0x0411)
             {
-                Logger.Log("[Interceptor] 日本語入力以外のキーボードレイアウトがアクティブ");
+                Logger.LogVerbose("[Interceptor] 日本語入力以外のキーボードレイアウトがアクティブ");
                 return false;
             }
 
-            if (!TryGetDefaultContext(out var defaultContext))
+            return true;
+        }
+
+        public static bool IsJapaneseInputActiveCurrentMicrosoftIME()
+        {
+            return TryGetTargetWindow(out var target)
+                && IsJapaneseKeyboardLayout(target)
+                && IsJapaneseInputActiveCurrentMicrosoftIME(target);
+        }
+
+        private static bool IsJapaneseInputActiveCurrentMicrosoftIME(IntPtr targetWindow)
+        {
+            var defaultContext = ImmGetDefaultIMEWnd(targetWindow);
+            if (defaultContext == IntPtr.Zero)
             {
-                Logger.Log("[Interceptor] デフォルトIMEウィンドウの取得に失敗");
+                Logger.LogVerbose("[Interceptor] デフォルトIMEウィンドウの取得に失敗");
                 return false;
             }
 
-            var result = SendMessage(defaultContext, WmImeControl, (IntPtr)ImcGetopenstatus, IntPtr.Zero);
-            var isOpen = result.ToInt32() != 0;
+            if (!TrySendImeControl(defaultContext, ImcGetopenstatus, IntPtr.Zero, out var result))
+            {
+                return false;
+            }
 
+            var isOpen = result.ToInt32() != 0;
             if (!isOpen)
             {
-                Logger.Log("[Interceptor] IME==オフ");
+                Logger.LogVerbose("[Interceptor] IME==オフ");
                 return false;
             }
 
-            var conversionResult = SendMessage(defaultContext, WmImeControl, (IntPtr)ImmGetconversionmode, IntPtr.Zero);
-            var conversion = conversionResult.ToInt32();
+            if (!TrySendImeControl(defaultContext, ImmGetconversionmode, IntPtr.Zero, out var conversionResult))
+            {
+                return false;
+            }
 
+            var conversion = conversionResult.ToInt32();
             var isNativeMode = (conversion & ImeCmodeNative) != 0;
-            Logger.Log($"[Interceptor] IME変換モード: 0x{conversion:X}, ネイティブ: {isNativeMode}");
+            Logger.LogVerbose($"[Interceptor] IME変換モード: 0x{conversion:X}, ネイティブ: {isNativeMode}");
             return isNativeMode;
         }
 
         public static bool IsJapaneseInputActiveLegacyMicrosoftIME()
         {
-            var foreground = GetForegroundWindow();
-            if (foreground == IntPtr.Zero)
-            {
-                Logger.Log("[Interceptor] フォアグラウンドウィンドウの取得に失敗");
-                return false;
-            }
+            return TryGetTargetWindow(out var target)
+                && IsJapaneseKeyboardLayout(target)
+                && IsJapaneseInputActiveLegacyMicrosoftIME(target);
+        }
 
-            var threadId = GetWindowThreadProcessId(foreground, out _);
-            var layout = GetKeyboardLayout(threadId);
-            var languageId = layout.ToInt64() & 0xFFFF;
-            if (languageId != 0x0411)
-            {
-                Logger.Log("[Interceptor] 日本語入力以外のキーボードレイアウトがアクティブ");
-                return false;
-            }
-
-            var context = ImmGetContext(foreground);
+        private static bool IsJapaneseInputActiveLegacyMicrosoftIME(IntPtr targetWindow)
+        {
+            var context = ImmGetContext(targetWindow);
             if (context == IntPtr.Zero)
             {
-                Logger.Log("[Interceptor] IMEコンテキストの取得に失敗");
+                Logger.LogVerbose("[Interceptor] IMEコンテキストの取得に失敗");
                 return false;
             }
 
@@ -139,73 +163,35 @@ namespace Benkei
             {
                 if (!ImmGetOpenStatus(context))
                 {
-                    Logger.Log("[Interceptor] IMEがオープンではありません");
+                    Logger.LogVerbose("[Interceptor] IMEがオープンではありません");
                     return false;
                 }
 
-                const int ImeCmodeNative = 0x0001;
                 if (ImmGetConversionStatus(context, out var conversion, out _))
                 {
-                    Logger.Log("[Interceptor] IMEの変換モードを確認");
+                    Logger.LogVerbose("[Interceptor] IMEの変換モードを確認");
                     return (conversion & ImeCmodeNative) != 0;
                 }
 
-                Logger.Log("[Interceptor] 日本語入力モード");
-                return true;
+                return false;
             }
             finally
             {
-                ImmReleaseContext(foreground, context);
+                ImmReleaseContext(targetWindow, context);
             }
-        }
-
-        public static bool TryTurnOnHiragana()
-        {
-            if (!TryGetDefaultContext(out var defaultContext))
-            {
-                return false;
-            }
-
-            SendMessage(defaultContext, WmImeControl, (IntPtr)ImcSetopenstatus, (IntPtr)1);
-            SendMessage(defaultContext, WmImeControl, (IntPtr)IMC_SETCONVERSIONMODE, (IntPtr)CModeHiragana);
-            return true;
-        }
-
-        public static bool TryTurnOff()
-        {
-            if (!TryGetDefaultContext(out var defaultContext))
-            {
-                return false;
-            }
-
-            SendMessage(defaultContext, WmImeControl, (IntPtr)ImcSetopenstatus, (IntPtr)0);
-            return true;
-        }
-
-        public static bool TryTurnOnKatakana()
-        {
-            if (!TryGetDefaultContext(out var defaultContext))
-            {
-                return false;
-            }
-
-            SendMessage(defaultContext, WmImeControl, (IntPtr)ImcSetopenstatus, (IntPtr)1);
-            SendMessage(defaultContext, WmImeControl, (IntPtr)IMC_SETCONVERSIONMODE, (IntPtr)CModeKatakana);
-            return true;
         }
 
         // 未変換文字が存在するかどうかを取得します。
         public static bool TryHasUnconvertedText()
         {
-            // まず通常の方法で確認
             var preferred = System.Threading.Volatile.Read(ref _preferredJapaneseInputActiveChecker);
             if (preferred == 1)
             {
-                return TryHasUnconvertedTextLegacyMicrosoftIme();
+                return TryHasUnconvertedTextLegacyMicrosoftIme() || TryHasUnconvertedTextCurrentMicrosoftIME();
             }
             if (preferred == 2)
             {
-                return TryHasUnconvertedTextCurrentMicrosoftIME();
+                return TryHasUnconvertedTextCurrentMicrosoftIME() || TryHasUnconvertedTextLegacyMicrosoftIme();
             }
 
             if (TryHasUnconvertedTextLegacyMicrosoftIme())
@@ -224,7 +210,7 @@ namespace Benkei
 
         public static bool TryHasUnconvertedTextCurrentMicrosoftIME()
         {
-            if (!TryGetFocusedWindow(out var focused))
+            if (!TryGetTargetWindow(out var focused))
             {
                 return false;
             }
@@ -242,7 +228,7 @@ namespace Benkei
                 {
                     return false;
                 }
-                
+
                 return bytesNeeded > 0;
             }
             finally
@@ -257,7 +243,7 @@ namespace Benkei
         /// </summary>
         public static bool TryHasUnconvertedTextLegacyMicrosoftIme()
         {
-            if (!TryGetFocusedWindow(out var focused))
+            if (!TryGetTargetWindow(out var focused))
             {
                 return false;
             }
@@ -269,23 +255,36 @@ namespace Benkei
             }
 
             // 旧 IME は COMPSTR が取れないケースがあるため COMPREADSTR も確認
-            var len1 = SendMessage(imeWnd, WmImeControl, (IntPtr)ImcGetcompositionstring, (IntPtr)GcsCompstr).ToInt32();
-            if (len1 > 0) return true;
-
-            var len2 = SendMessage(imeWnd, WmImeControl, (IntPtr)ImcGetcompositionstring, (IntPtr)GcsCompreadstr).ToInt32();
-            return len2 > 0;
-        }
-
-        private static bool TryGetDefaultContext(out IntPtr defaultContext)
-        {
-            if (!TryGetFocusedWindow(out var focused))
+            if (TrySendImeControl(imeWnd, ImcGetcompositionstring, (IntPtr)GcsCompstr, out var len1) && len1.ToInt32() > 0)
             {
-                defaultContext = IntPtr.Zero;
-                return false;
+                return true;
             }
 
-            defaultContext = ImmGetDefaultIMEWnd(focused);
-            return defaultContext != IntPtr.Zero;
+            return TrySendImeControl(imeWnd, ImcGetcompositionstring, (IntPtr)GcsCompreadstr, out var len2) && len2.ToInt32() > 0;
+        }
+
+        private static bool TrySendImeControl(IntPtr imeWnd, int command, IntPtr lParam, out IntPtr result)
+        {
+            var sent = SendMessageTimeout(
+                imeWnd,
+                WmImeControl,
+                (IntPtr)command,
+                lParam,
+                SmtoAbortIfHung | SmtoBlock,
+                ImeSendMessageTimeoutMs,
+                out result);
+            return sent != IntPtr.Zero;
+        }
+
+        private static bool TryGetTargetWindow(out IntPtr target)
+        {
+            if (TryGetFocusedWindow(out target))
+            {
+                return true;
+            }
+
+            target = GetForegroundWindow();
+            return target != IntPtr.Zero;
         }
 
         private static bool TryGetFocusedWindow(out IntPtr focused)
@@ -365,8 +364,15 @@ namespace Benkei
         [DllImport("imm32.dll", CharSet = CharSet.Unicode)]
         private static extern int ImmGetCompositionString(IntPtr hIMC, int dwIndex, byte[] lpBuf, int dwBufLen);
 
-        [DllImport("user32.dll", CharSet = CharSet.Auto)]
-        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        private static extern IntPtr SendMessageTimeout(
+            IntPtr hWnd,
+            int msg,
+            IntPtr wParam,
+            IntPtr lParam,
+            uint fuFlags,
+            uint uTimeout,
+            out IntPtr lpdwResult);
 
         [DllImport("imm32.dll")]
         private static extern bool ImmGetOpenStatus(IntPtr hIMC);

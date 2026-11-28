@@ -1,43 +1,55 @@
 ﻿using System;
 using System.Diagnostics;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace Benkei
 {
     internal static class Program
     {
+        private const string SingleInstanceMutexName = "Local\\BenkeiForWindows_SingleInstance";
+
         /// <summary>
         /// アプリケーションのメイン エントリ ポイントです。
         /// </summary>
         [STAThread]
         static void Main()
         {
-            Debug.WriteLine("[Benkei] アプリケーション起動");
-            Debug.WriteLine($"[Benkei] 起動時刻: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+            using (var mutex = new Mutex(true, SingleInstanceMutexName, out var createdNew))
+            {
+                if (!createdNew)
+                {
+                    Debug.WriteLine("[Benkei] 多重起動を検知したため終了します");
+                    return;
+                }
 
-            Application.ThreadException += (sender, args) =>
-            {
-                LogException("UI thread", args.Exception);
-            };
-            AppDomain.CurrentDomain.UnhandledException += (sender, args) =>
-            {
-                LogException("AppDomain", args.ExceptionObject as Exception);
-            };
-            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                Debug.WriteLine("[Benkei] アプリケーション起動");
+                Debug.WriteLine($"[Benkei] 起動時刻: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
 
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            try
-            {
-                Application.Run(new Form1());
+                Application.ThreadException += (sender, args) =>
+                {
+                    LogException("UI thread", args.Exception);
+                };
+                AppDomain.CurrentDomain.UnhandledException += (sender, args) =>
+                {
+                    LogException("AppDomain", args.ExceptionObject as Exception);
+                };
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                try
+                {
+                    Application.Run(new Form1());
+                }
+                catch (Exception ex)
+                {
+                    LogException("Main loop", ex);
+                    throw;
+                }
+
+                Debug.WriteLine("[Benkei] アプリケーション終了");
             }
-            catch (Exception ex)
-            {
-                LogException("Main loop", ex);
-                throw;
-            }
-
-            Debug.WriteLine("[Benkei] アプリケーション終了");
         }
 
         private static void LogException(string source, Exception ex)

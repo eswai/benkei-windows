@@ -96,18 +96,25 @@ namespace Benkei
                     {
                         case "tap":
                             kind = NaginataActionType.Tap;
+                            ValidateActionKey(kvp.Key, kvp.Value);
                             break;
                         case "press":
                             kind = NaginataActionType.Press;
+                            ValidateActionKey(kvp.Key, kvp.Value);
                             break;
                         case "release":
                             kind = NaginataActionType.Release;
+                            ValidateActionKey(kvp.Key, kvp.Value);
                             break;
                         case "character":
                             kind = NaginataActionType.Character;
                             break;
                         case "repeat":
                             kind = NaginataActionType.Repeat;
+                            if (!bool.TryParse(kvp.Value, out _))
+                            {
+                                throw new InvalidDataException($"Invalid repeat value '{kvp.Value}' in Naginata.yaml.");
+                            }
                             break;
                         case "reset":
                             kind = NaginataActionType.Reset;
@@ -121,6 +128,14 @@ namespace Benkei
             }
 
             return actions;
+        }
+
+        private static void ValidateActionKey(string actionName, string keyName)
+        {
+            if (!VirtualKeyMapper.TryGetKeyCode(keyName, out _))
+            {
+                throw new InvalidDataException($"Unknown key '{keyName}' in action '{actionName}' in Naginata.yaml. Add the mapping in VirtualKeyMapper.");
+            }
         }
 
         private sealed class NaginataYamlCommand

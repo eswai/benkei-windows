@@ -12,6 +12,7 @@ namespace Benkei
     {
         private readonly Action<bool> _setRepeatAllowed;
         private readonly Action _resetRequest;
+        private readonly object _latchedLock = new object();
         private readonly HashSet<ushort> _latchedKeys = new HashSet<ushort>();
         private static readonly IntPtr BenkeiMarker = new IntPtr(0x42454E4B); // "BENK"
         private static readonly int InputStructSize = Marshal.SizeOf(typeof(INPUT));
@@ -49,6 +50,10 @@ namespace Benkei
                     case NaginataActionType.Press:
                         if (TryGetKey(action.Value, out var pressKey))
                         {
+                            lock (_latchedLock)
+                            {
+                                _latchedKeys.Add(pressKey);
+                            }
                             tapBuffer.Add(CreateKeyboardInput(pressKey, false));
                         }
                         else
@@ -60,6 +65,10 @@ namespace Benkei
                     case NaginataActionType.Release:
                         if (TryGetKey(action.Value, out var releaseKey))
                         {
+                            lock (_latchedLock)
+                            {
+                                _latchedKeys.Remove(releaseKey);
+                            }
                             tapBuffer.Add(CreateKeyboardInput(releaseKey, true));
                         }
                         else
@@ -91,19 +100,24 @@ namespace Benkei
 
         public void ReleaseLatchedKeys()
         {
-            if (_latchedKeys.Count == 0)
+            ushort[] keysToRelease;
+            lock (_latchedLock)
             {
-                return;
+                if (_latchedKeys.Count == 0)
+                {
+                    return;
+                }
+
+                keysToRelease = _latchedKeys.ToArray();
+                _latchedKeys.Clear();
             }
 
-            var releases = new INPUT[_latchedKeys.Count];
-            var index = 0;
-            foreach (var key in _latchedKeys)
+            var releases = new INPUT[keysToRelease.Length];
+            for (var i = 0; i < keysToRelease.Length; i++)
             {
-                releases[index++] = CreateKeyboardInput(key, true);
+                releases[i] = CreateKeyboardInput(keysToRelease[i], true);
             }
 
-            _latchedKeys.Clear();
             SendInputs(releases, "release latched keys");
         }
 
@@ -134,11 +148,11 @@ namespace Benkei
                 return;
             }
 
-            // 薙刀式リセット
-            // 未変換文字の確定
+            // 未変換文字の確定（Return処理の反映を待ってからUnicode文字を送出）
             if (ImeUtility.TryHasUnconvertedText())
             {
                 TapKey((ushort)Keys.Return);
+                Thread.Sleep(10);
             }
             var unicodeInputs = new List<INPUT>(value.Length * 2);
             foreach (var ch in value)
@@ -207,7 +221,7 @@ namespace Benkei
                 return;
             }
 
-            Logger.Log($"[SendKey] Sending {inputs.Length} event(s): {context}, cbSize: {InputStructSize}");
+            Logger.LogVerbose($"[SendKey] Sending {inputs.Length} event(s): {context}, cbSize: {InputStructSize}");
             var result = SendInput((uint)inputs.Length, inputs, InputStructSize);
             if (result == 0)
             {
@@ -231,22 +245,6 @@ namespace Benkei
             public uint type;
             public InputUnion U;
         }
-
-        // [StructLayout(LayoutKind.Explicit)]
-        // private struct InputUnion
-        // {
-        //     [FieldOffset(0)] public KEYBDINPUT ki;
-        // }
-
-        // [StructLayout(LayoutKind.Sequential)]
-        // private struct KEYBDINPUT
-        // {
-        //     public ushort wVk;
-        //     public ushort wScan;
-        //     public uint dwFlags;
-        //     public uint time;
-        //     public IntPtr dwExtraInfo;
-        // }
 
         [StructLayout(LayoutKind.Sequential)]
         private struct MOUSEINPUT {
@@ -288,8 +286,5 @@ namespace Benkei
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr GetMessageExtraInfo();
     }
 }

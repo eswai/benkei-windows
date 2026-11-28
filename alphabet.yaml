@@ -794,7 +794,7 @@
   douji: [M, Comma, B]
   type:
   # {改行}{改行}{Space}
-    - character: 」
+    - tap: Return
     - tap: Return
     - tap: Space
 - mae: []
